@@ -21,7 +21,8 @@ class Reading(val value: Double?, val raw: String)
 class RefusedException(message: String) : Exception(message)
 
 sealed interface ClearResult {
-    data class Done(val after: Codes) : ClearResult
+    /** [tries]: each way of clearing that was sent and what the ECU said, the last one worked. */
+    data class Done(val after: Codes, val tries: List<String> = emptyList()) : ClearResult
     data class Refused(val reason: String) : ClearResult
 
     /** Nothing was sent: the user has to confirm this situation first. */
@@ -133,11 +134,29 @@ class ObdSession private constructor(
     /** Without [confirmed], only with the engine known to be off. The ECU may still refuse with it running. */
     suspend fun clearCodes(settleMs: Long = 1500, confirmed: Boolean = false): ClearResult {
         if (!confirmed) clearSituation()?.let { return ClearResult.NeedsConfirm(it) }
-        val r = elm.sendClearCodes()
-        if (r.messages.none { it.isNotEmpty() && it[0] == 0x44 })
-            return ClearResult.Refused(tr("ECU nije potvrdio brisanje (%s).", r.oneLine.ifEmpty { tr("bez odgovora") }))
+        val tries = mutableListOf<String>()
+        fun attempt(name: String, r: ElmReply, positive: Int): Boolean {
+            tries += "$name: ${r.oneLine.ifEmpty { tr("bez odgovora") }}"
+            return r.messages.any { it.isNotEmpty() && it[0] == positive }
+        }
+        // Only a clear "no" from the ECU leads to the next way. Without an answer nobody knows what happened,
+        // so nothing more is sent then.
+        fun saidNo(r: ElmReply) = !r.timedOut && r.messages.isNotEmpty() && r.messages.all { it[0] == 0x7F }
+
+        var r = elm.sendClearCodes()
+        var done = attempt("04", r, 0x44)
+        val kwp = !isCan && protocolDigit in "45"
+        if (!done && kwp && saidNo(r)) {
+            r = elm.sendClearCodesTo(ecuAddress)
+            done = attempt(tr("04 direktno ECU-u"), r, 0x44)
+            if (!done && saidNo(r)) {
+                r = elm.sendKwpClear(ecuAddress)
+                done = attempt("KWP 14FF00", r, 0x54)
+            }
+        }
+        if (!done) return ClearResult.Refused(tr("ECU nije potvrdio brisanje (%s).", tries.joinToString("; ")))
         kotlinx.coroutines.delay(settleMs)
-        return ClearResult.Done(readCodes())
+        return ClearResult.Done(readCodes(), tries)
     }
 
     /** Everything needed to judge what this ECU supports. The VIN is deliberately not read. */

@@ -9,8 +9,9 @@ Podaci daju tragove; uzrok se potvrđuje fizičkim merenjem.
 - **Praćenje**: grafikoni poslednjih 60 s, snimanje u CSV i sa ugašenim ekranom
 - **Logovi**: deljenje i čuvanje na telefon
 
-Jedina komanda koja nešto menja u autu je OBD Mode 04 (brisanje grešaka). Sve ostale
-su ograničene na čitanje u `Elm.kt`. Ništa se ne otključava. VIN se čita samo uz „Pročitaj sve iz ECU-a“ i ne ide u dnevnik.
+Jedino što nešto menja u autu je brisanje memorije grešaka: OBD Mode 04, a ako ga ECU izričito
+odbije (na primer dok motor radi), isti Mode 04 poslat direktno motornom ECU-u, pa KWP2000 servis 14
+(`14FF00`). Sve ostale komande su ograničene na čitanje u `Elm.kt`. Ništa se ne otključava. VIN se čita samo uz „Pročitaj sve iz ECU-a“ i ne ide u dnevnik.
 
 ## Vozila
 

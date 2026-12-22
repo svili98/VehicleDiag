@@ -18,6 +18,8 @@ class DemoLink(
     private val can: Boolean = false,
     /** Answer like the ECU of the real car, with its manufacturer blocks. */
     private val fiat: Boolean = false,
+    /** Ways of clearing the ECU refuses while the engine runs: "04", "04@10" (to one ECU) or "14FF00". */
+    private val refusedWhileRunning: Set<String> = emptySet(),
     /** Test hook: extra delay in ms for a command, -1 = never answer, -2 = drop the link. */
     private val glitch: (String) -> Long = { 0 },
 ) : Link {
@@ -26,6 +28,7 @@ class DemoLink(
     private val t0 = System.nanoTime()
     private var echo = true
     private var headers = false
+    private var toOne = false
     private var proto = '0'
     private var fault = true
     private var clearedAt = 0L
@@ -105,6 +108,7 @@ class DemoLink(
                 "ATDPN" -> return if (can) "A6" else "A5"
             }
             if (c.startsWith("ATSP")) proto = c[4]
+            if (c.startsWith("ATSH")) toOne = c.startsWith("ATSH81")
             return "OK"
         }
         updateFault()
@@ -134,10 +138,15 @@ class DemoLink(
                 else -> "43000000000000"
             }
             "07" -> if (can) "4700" else "47000000000000"
-            "04" -> {
+            "04" -> if (engineRunning() && (if (toOne) "04@10" else "04") in refusedWhileRunning) "7F0410" else {
                 fault = false
                 clearedAt = now()
                 "44"
+            }
+            "14FF00" -> if (!toOne || can) "NO DATA" else if (engineRunning() && c in refusedWhileRunning) "7F1422" else {
+                fault = false
+                clearedAt = now()
+                "54FF00"
             }
             "020000" -> "420000583B0000"
             "020200" -> if (fault) "4202000046" else "4202000000"

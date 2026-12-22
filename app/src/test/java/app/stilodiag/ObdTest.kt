@@ -82,21 +82,27 @@ class ObdTest {
 
     @Test fun clearNotConfirmedIsNotSuccess() = runBlocking {
         val inner = DemoLink(replyMs = 1, engineRunning = { false })
-        var negative = false
+        var negative: String? = null
         val link = object : Link by inner {
             override fun write(bytes: ByteArray) {
-                if (String(bytes) == "04\r") negative = true else inner.write(bytes)
+                when (String(bytes)) {
+                    "04\r" -> negative = "7F0422"
+                    "14FF00\r" -> negative = "7F1422"
+                    else -> inner.write(bytes)
+                }
             }
             override fun read(timeoutMs: Int) =
-                if (negative) "7F0422\r\r>".toByteArray().also { negative = false } else inner.read(timeoutMs)
+                negative?.let { "$it\r\r>".toByteArray().also { negative = null } } ?: inner.read(timeoutMs)
         }
-        assertTrue(ObdSession.open(Elm(link)).clearCodes(0) is ClearResult.Refused)
+        val r = ObdSession.open(Elm(link)).clearCodes(0)
+        assertTrue(r.toString(), r is ClearResult.Refused && r.reason.contains("KWP 14FF00: 7F1422"))
     }
 
     @Test fun confirmedClearRefusedByEcuIsNotSuccess() = runBlocking {
-        val link = Override(DemoLink(replyMs = 1), "04", "7F0422") { true }
+        val link = spied(DemoLink(replyMs = 1, refusedWhileRunning = setOf("04", "04@10", "14FF00")))
         val s = ObdSession.open(Elm(link))
         assertTrue(s.clearCodes(0, confirmed = true) is ClearResult.Refused)
+        assertEquals("ATSHC233F1", link.sent.last { it.startsWith("ATSH") })
         assertEquals(listOf("P0046"), s.readCodes().stored)
     }
 
@@ -341,6 +347,31 @@ class ObdTest {
         val s = ObdSession.open(Elm(link))
         assertTrue(s.clearCodes(0) is ClearResult.Refused)
         assertEquals(1, link.sent.count { it == "04" })
+        assertTrue(link.sent.none { it == "14FF00" || it.startsWith("ATSH81") })
+    }
+
+    @Test fun ecuThatRefusesWhileRunningIsClearedTheFiatWay() = runBlocking {
+        val link = spied(DemoLink(replyMs = 1, refusedWhileRunning = setOf("04", "04@10")))
+        val s = ObdSession.open(Elm(link))
+        val r = s.clearCodes(0, confirmed = true) as ClearResult.Done
+        assertEquals(emptyList<String>(), r.after.stored)
+        assertEquals(3, r.tries.size)
+        assertTrue(r.tries.last(), r.tries.last().startsWith("KWP 14FF00: 54FF00"))
+        val from = link.sent.indexOf("ATSH8110F1")
+        assertEquals(listOf("ATSH8110F1", "04", "ATSHC233F1", "ATSH8110F1", "14FF00", "ATSHC233F1"), link.sent.subList(from, from + 6))
+    }
+
+    @Test fun modeFourToTheEngineEcuAloneIsTriedFirst() = runBlocking {
+        val link = spied(DemoLink(replyMs = 1, refusedWhileRunning = setOf("04")))
+        val r = ObdSession.open(Elm(link)).clearCodes(0, confirmed = true) as ClearResult.Done
+        assertEquals(2, r.tries.size)
+        assertTrue(link.sent.none { it == "14FF00" })
+    }
+
+    @Test fun onCanOnlyTheStandardClearIsSent() = runBlocking {
+        val link = spied(DemoLink(replyMs = 1, can = true, refusedWhileRunning = setOf("04", "04@10", "14FF00")))
+        assertTrue(ObdSession.open(Elm(link)).clearCodes(0, confirmed = true) is ClearResult.Refused)
+        assertTrue(link.sent.none { it == "14FF00" || it.startsWith("ATSH81") })
     }
 
     @Test fun readEverythingGoesOnAfterAStall() = runBlocking {

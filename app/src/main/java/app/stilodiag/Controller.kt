@@ -280,7 +280,7 @@ class Controller(private val context: Context, private val log: AppLog) {
     /** [prompt]: the user pressed Connect. Otherwise this is a reconnect, which must not pester. */
     private suspend fun open(demo: Boolean, prompt: Boolean, relearn: Boolean = false) {
         closeLink()
-        val l = if (demo) DemoLink(engineRunning = { _state.value.monitoring }) else openAdapter(prompt)
+        val l = if (demo) DemoLink(engineRunning = { _state.value.monitoring }, refusedWhileRunning = setOf("04", "04@10")) else openAdapter(prompt)
         link = l
         currentCoroutineContext().ensureActive()
         net?.onLost = {
@@ -613,6 +613,7 @@ class Controller(private val context: Context, private val log: AppLog) {
                 say(r.reason)
             }
             is ClearResult.Done -> {
+                if (r.tries.size > 1) onEvent(tr("Obrisano tek drugim načinom: %s", r.tries.joinToString("; ")))
                 sawCodes(r.after)
                 _state.update { it.copy(freeze = null) }
                 val left = r.after.stored

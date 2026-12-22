@@ -81,8 +81,26 @@ class Elm(
         return mutex.withLock { exchange(command, timeoutMs) }
     }
 
-    /** The only command in the app that changes anything in the car: Mode 04. */
+    /** Clearing the fault memory is the only thing in the app that changes anything in the car. Mode 04, to everyone. */
     suspend fun sendClearCodes(): ElmReply = mutex.withLock { exchange("04", 10000) }
+
+    /** The same Mode 04, but addressed to one ECU (KWP2000 only). The header is switched there and back as one step. */
+    suspend fun sendClearCodesTo(address: Int): ElmReply = toOne(address, "04")
+
+    /**
+     * KWP2000 service 14 (clearDiagnosticInformation) for all groups, to one ECU: the manufacturer's way of
+     * clearing the same fault memory. No session is started and nothing is unlocked.
+     */
+    suspend fun sendKwpClear(address: Int): ElmReply = toOne(address, "14FF00")
+
+    private suspend fun toOne(address: Int, command: String): ElmReply = mutex.withLock {
+        exchange("ATSH81%02XF1".format(address and 0xFF), 2000)
+        try {
+            exchange(command, 10000)
+        } finally {
+            exchange("ATSHC233F1", 2000)
+        }
+    }
 
     /** KWP2000 to one ECU instead of "whoever answers OBD". Adapter setting only. */
     suspend fun setPhysicalAddress(address: Int): ElmReply =

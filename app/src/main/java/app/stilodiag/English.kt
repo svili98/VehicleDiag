@@ -85,6 +85,8 @@ val english: Map<String, String> = mapOf(
     "ECU ne javlja obrtaje, pa se ne zna da li motor radi." to "The ECU does not report RPM, so it is not known whether the engine is running.",
     "Motor radi (%s o/min)." to "The engine is running (%s rpm).",
     "ECU nije potvrdio brisanje (%s)." to "The ECU did not confirm clearing (%s).",
+    "04 direktno ECU-u" to "04 straight to the ECU",
+    "Obrisano tek drugim načinom: %s" to "Cleared only by another way: %s",
     "Vreme: %s" to "Time: %s",
     "Adapter: %s" to "Adapter: %s",
     "Napon adaptera pri povezivanju: %s" to "Adapter voltage when connecting: %s",
