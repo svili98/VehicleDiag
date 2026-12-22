@@ -432,6 +432,14 @@ class ObdTest {
             fail()
         } catch (_: VehicleMismatchException) {
         }
+        // A damaged line, as the real adapter once sent, is asked again and is not a different car.
+        var damaged = 1
+        val garbled = Override(DemoLink(replyMs = 1, fiat = true), "0904", "49040131303337\r490233373138\r49040338393030\r49040430303030") { damaged-- > 0 }
+        assertTrue(ObdSession.open(Elm(garbled), "5", remembered = fiat.known).fromMemory)
+        assertEquals(2, garbled.sent.count { it == "0904" })
+        // Damaged every time: still not a different car, just unknown.
+        val alwaysGarbled = Override(DemoLink(replyMs = 1, fiat = true), "0904", "49040131303337\r49040338393030\r49040430303030") { true }
+        assertTrue(ObdSession.open(Elm(alwaysGarbled), "5", remembered = fiat.known).fromMemory)
         // No answer about the software is not a different car, and a reconnect does not even ask.
         val silent = Override(DemoLink(replyMs = 1, fiat = true), "0904", "NO DATA") { true }
         assertTrue(ObdSession.open(Elm(silent), "5", remembered = fiat.known).fromMemory)

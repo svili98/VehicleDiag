@@ -189,8 +189,12 @@ class ObdSession private constructor(
         if (full) {
             progress(tr("Čitam oznaku softvera…"))
             val cal = elm.send("0904", 8000)
-            val text = calibration(cal)
-            appendLine(tr("Oznaka softvera (CALID): %s", text.ifEmpty { tr("ECU je ne daje (%s)", cal.oneLine) }))
+            val text = calibration(cal) ?: calibration(elm.send("0904", 8000))
+            appendLine(tr("Oznaka softvera (CALID): %s", when {
+                text == null -> tr("odgovor je oštećen (%s)", cal.oneLine)
+                text.isEmpty() -> tr("ECU je ne daje (%s)", cal.oneLine)
+                else -> text
+            }))
             progress(tr("Merim brzinu…"))
             val fast = listOf(0x0C, 0x0B, 0x04, 0x10).filter { it in supported }
             if (fast.isNotEmpty()) {
@@ -498,8 +502,9 @@ class ObdSession private constructor(
                 if (first != remembered.supported.filter { it <= 0x20 }.toSet())
                     throw VehicleMismatchException(tr("ECU nudi druge podatke nego kad je vozilo očitano."))
                 if (!reconnecting && remembered.calibration.isNotEmpty()) {
-                    val now = calibration(elm.send("0904", 8000))
-                    if (now.isNotEmpty() && now != remembered.calibration)
+                    // A damaged answer once looked like other software, so it takes two good answers that agree.
+                    val now = readCalibration(elm)
+                    if (!now.isNullOrEmpty() && now != remembered.calibration && readCalibration(elm) == now)
                         throw VehicleMismatchException(tr("Softver ECU-a je drugi nego kad je vozilo očitano."))
                 }
                 val address = addressIn(remembered.header)
@@ -525,7 +530,7 @@ class ObdSession private constructor(
                 .mapNotNull { pid -> elm.send("01%02X".format(pid)).data(0x41, pid)?.let { pid to it } }.toMap()
             val address = addressIn(header)
             progress(tr("Prepoznajem ECU…"))
-            val calibration = calibration(elm.send("0904", 8000))
+            val calibration = readCalibration(elm) ?: ""
             val blocks = if (!useFiatBlocks) null else kLine && hasKnownBlocks(elm, address, supported, progress, calibration)
             val sensors = Sensors.available(supported, samples, hasVolts, blocks == true)
             val suffix = if (answering == 1 && 0x0C in supported) measureSuffix(elm) else ""
@@ -556,8 +561,25 @@ class ObdSession private constructor(
         /** Shortened by tests. */
         internal var sessionTimeoutMs = 5500L
 
-        private fun calibration(r: ElmReply) = r.messages.filter { it.size > 3 && it[0] == 0x49 && it[1] == 0x04 }
-            .flatMap { it.drop(3) }.filter { it in 0x20..0x7E }.map { it.toChar() }.joinToString("")
+        /** The software label (Mode 09 04), asked twice at most. Null when both answers were damaged. */
+        private suspend fun readCalibration(elm: Elm): String? {
+            repeat(2) { calibration(elm.send("0904", 8000))?.let { return it } }
+            return null
+        }
+
+        /**
+         * "" when the ECU does not give it, null when any part of the answer is damaged: a lost or garbled
+         * line must never be read as another software.
+         */
+        internal fun calibration(r: ElmReply): String? {
+            if (r.timedOut) return null
+            val m = r.messages
+            if (m.isEmpty() || m.all { it[0] == 0x7F }) return ""
+            if (m.any { it.size < 4 || it[0] != 0x49 || it[1] != 0x04 }) return null
+            // K-line: one line per part, numbered 1, 2, 3...; CAN: one message.
+            if (m.size > 1 && (m.any { it.size != 7 } || m.map { it[2] } != (1..m.size).toList())) return null
+            return m.flatMap { it.drop(3) }.filter { it in 0x20..0x7E }.map { it.toChar() }.joinToString("")
+        }
 
         /** Manufacturer blocks are only read on an ECU software whose blocks are known, and only if they make sense. */
         private suspend fun hasKnownBlocks(
@@ -565,7 +587,7 @@ class ObdSession private constructor(
         ): Boolean {
             if (0x0B !in supported || 0x05 !in supported) return false
             progress(tr("Prepoznajem ECU…"))
-            val software = calibration ?: calibration(elm.send("0904", 8000))
+            val software = calibration ?: readCalibration(elm) ?: ""
             if (Sensors.fiatSoftware.none { software.startsWith(it) }) return false
             elm.send("ATAL")
             val map = elm.send("010B").data(0x41, 0x0B) ?: return false

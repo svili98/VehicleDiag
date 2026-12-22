@@ -86,6 +86,7 @@ val english: Map<String, String> = mapOf(
     "Motor radi (%s o/min)." to "The engine is running (%s rpm).",
     "ECU nije potvrdio brisanje (%s)." to "The ECU did not confirm clearing (%s).",
     "04 direktno ECU-u" to "04 straight to the ECU",
+    "odgovor je oštećen (%s)" to "the answer was damaged (%s)",
     "Obrisano tek drugim načinom: %s" to "Cleared only by another way: %s",
     "Vreme: %s" to "Time: %s",
     "Adapter: %s" to "Adapter: %s",
