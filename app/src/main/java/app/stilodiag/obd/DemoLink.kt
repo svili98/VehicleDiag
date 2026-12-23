@@ -20,6 +20,8 @@ class DemoLink(
     private val fiat: Boolean = false,
     /** Ways of clearing the ECU refuses while the engine runs: "04", "04@10" (to one ECU) or "14FF00". */
     private val refusedWhileRunning: Set<String> = emptySet(),
+    /** Somebody moves the connector of the pressure sensor: the signal is gone for 1 s of every 8. */
+    private val wiggled: () -> Boolean = { false },
     /** Test hook: extra delay in ms for a command, -1 = never answer, -2 = drop the link. */
     private val glitch: (String) -> Long = { 0 },
 ) : Link {
@@ -124,7 +126,7 @@ class DemoLink(
             "0101" -> if (fault) "410181000000" else "410100000000"
             "0104" -> "4104" + b(load() * 2.55)
             "0105" -> "4105" + b(80 + 40.0)
-            "010B" -> "410B" + b(98 + max(0.0, load() - 25) * 1.8)
+            "010B" -> if (wiggled()) (if (now() % 8000 < 1000) "410B00" else "410B61") else "410B" + b(98 + max(0.0, load() - 25) * 1.8)
             "010C" -> "410C" + w(rpm() * 4)
             "010D" -> "410D" + b(rpm() / 38)
             "010F" -> "410F" + b(22 + 40.0)

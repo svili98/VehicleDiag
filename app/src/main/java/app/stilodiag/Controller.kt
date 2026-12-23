@@ -5,8 +5,11 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import app.stilodiag.data.AdapterNetwork
@@ -35,6 +38,12 @@ enum class Internet { Mobile, Wifi, None }
 class Point(val t: Long, val v: Double)
 enum class MarkKind { Fault, User, Info }
 class Mark(val t: Long, val text: String, val kind: MarkKind)
+
+/** The connector test as shown; [at] is when the last value came, 0 before the first one. */
+data class Wiggle(
+    val signal: Signal = Signal.Ok, val value: Double = 0.0, val min: Double = 0.0, val max: Double = 0.0,
+    val faults: Int = 0, val at: Long = 0,
+)
 
 data class AppState(
     val conn: ConnState = ConnState.Off,
@@ -66,6 +75,8 @@ data class AppState(
     /** Text of a running one-off job (reading codes, report...), null when idle. */
     val busy: String? = null,
     val monitoring: Boolean = false,
+    /** Only the intake pressure is followed, for moving its connector; null when not testing. */
+    val wiggle: Wiggle? = null,
     val recording: File? = null,
     /** [Controller.now] at the start of recording. */
     val recordingSince: Long = 0,
@@ -280,7 +291,7 @@ class Controller(private val context: Context, private val log: AppLog) {
     /** [prompt]: the user pressed Connect. Otherwise this is a reconnect, which must not pester. */
     private suspend fun open(demo: Boolean, prompt: Boolean, relearn: Boolean = false) {
         closeLink()
-        val l = if (demo) DemoLink(engineRunning = { _state.value.monitoring }, refusedWhileRunning = setOf("04", "04@10")) else openAdapter(prompt)
+        val l = if (demo) DemoLink(engineRunning = { _state.value.monitoring }, wiggled = { _state.value.wiggle != null }, refusedWhileRunning = setOf("04", "04@10")) else openAdapter(prompt)
         link = l
         currentCoroutineContext().ensureActive()
         net?.onLost = {
@@ -466,6 +477,7 @@ class Controller(private val context: Context, private val log: AppLog) {
 
     /** Everything goes to the diary, except good answers while following values, which would flood it. */
     private fun onLine(text: String, ok: Boolean) {
+        if ("TIMEOUT" in text) stats?.stalled()
         if (!ok || !_state.value.monitoring || _state.value.conn == ConnState.Connecting) log.line("  $text")
     }
 
@@ -483,6 +495,7 @@ class Controller(private val context: Context, private val log: AppLog) {
     private suspend fun disconnectNow() {
         asksLeft = 0
         stopRecording()
+        endWiggle()
         monitorJob?.cancel()
         connectJob?.cancel()
         closeLink() // unblocks a pending read
@@ -662,19 +675,81 @@ class Controller(private val context: Context, private val log: AppLog) {
         launchMonitor()
     }
 
+    /** Follows the intake pressure alone, as fast as it goes, and beeps when its signal breaks. */
+    fun startWiggle() {
+        val st = _state.value
+        if (session == null || st.monitoring || st.busy != null || st.sensors.none { it.key == MAP }) return
+        resetHistory()
+        wiggle = WiggleTest()
+        tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.onFailure { log.error("pri uključivanju zvuka", it) }.getOrNull()
+        _state.update { it.copy(monitoring = true, wiggle = Wiggle()) }
+        log.line("Test konektora: početak")
+        beep() // so the user hears how loud it is
+        launchMonitor()
+    }
+
+    private var wiggle: WiggleTest? = null
+    private var tone: ToneGenerator? = null
+
+    private fun beep() {
+        runCatching { tone?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 250) }
+    }
+
+    private fun onWiggle(kpa: Double, t: Long) {
+        val w = wiggle ?: return
+        val before = w.faults
+        val signal = w.sample(kpa)
+        _state.update { it.copy(wiggle = it.wiggle?.let { _ -> Wiggle(signal, kpa, w.min, w.max, w.faults, t) }) }
+        if (signal != Signal.Ok) beep()
+        if (w.faults > before) onEvent(tr("Test konektora: signal %s kPa", kpa.toInt()))
+    }
+
+    private fun endWiggle() {
+        val w = wiggle ?: return
+        wiggle = null
+        tone?.release()
+        tone = null
+        _state.update { it.copy(wiggle = null) }
+        log.line("Test konektora: kraj, " + if (w.max < w.min) "nijedno očitavanje" else "od ${w.min.toInt()} do ${w.max.toInt()} kPa, prekida: ${w.faults}")
+    }
+
+    @Volatile private var stats: LinkStats? = null
+
+    /** Once a minute, on a clock that runs in sleep too: a late line shows that the phone slept. */
+    private suspend fun keepStats() {
+        val s = LinkStats(SystemClock.elapsedRealtime())
+        stats = s
+        try {
+            while (true) {
+                delay(60_000)
+                log.line(s.line(SystemClock.elapsedRealtime()))
+            }
+        } finally {
+            log.line(s.line(SystemClock.elapsedRealtime()))
+            if (stats === s) stats = null
+        }
+    }
+
     private fun launchMonitor() {
         val previous = monitorJob
         previous?.cancel()
         monitorJob = scope.launch {
             previous?.join()
+            val pulse = launch { keepStats() }
             while (isActive) {
                 try {
                     val s = session ?: throw IOException(tr("Nema veze."))
                     Monitor(
                         s,
-                        sensors = { _state.value.hidden.let { h -> s.sensors.filter { it.key !in h } } },
+                        sensors = {
+                            val st = _state.value
+                            s.sensors.filter { if (st.wiggle != null) it.key == MAP else it.key !in st.hidden }
+                        },
                         onSample = ::onSample,
-                        onMiss = { sensor, raw -> record { it.miss(sensor, raw) } },
+                        onMiss = { sensor, raw ->
+                            stats?.missed()
+                            record { it.miss(sensor, raw) }
+                        },
                         onEvent = { kind, text -> onEvent(text, kind) },
                         onCodes = ::sawCodes,
                         checkCodes = { writer != null },
@@ -688,6 +763,7 @@ class Controller(private val context: Context, private val log: AppLog) {
                     if (!reconnect()) break
                 }
             }
+            pulse.cancel()
         }
     }
 
@@ -713,6 +789,7 @@ class Controller(private val context: Context, private val log: AppLog) {
                 if (writer == null && ++tries >= 4) {
                     closeLink()
                     releaseNet()
+                    endWiggle()
                     _state.update {
                         it.copy(
                             conn = ConnState.Off, failed = true, monitoring = false, rate = 0.0, viaApp = false, canRetryNetwork = false,
@@ -733,13 +810,16 @@ class Controller(private val context: Context, private val log: AppLog) {
         }
         stopRecording()
         monitorJob?.cancel()
+        endWiggle()
         _frozen.value = null
         _state.update { it.copy(monitoring = false, rate = 0.0) }
     }
 
     private fun onSample(s: Sensor, v: Double, raw: String) {
         record { it.sample(s, v, raw) }
+        stats?.good(SystemClock.elapsedRealtime())
         val t = now()
+        if (s.key == MAP) onWiggle(v, t)
         synchronized(history) {
             val q = history.getOrPut(s.key) { ArrayDeque() }
             q.addLast(Point(t, v))
@@ -886,6 +966,8 @@ class Controller(private val context: Context, private val log: AppLog) {
 
     companion object {
         const val WINDOW_MS = 60_000L
+        /** Key of the intake pressure sensor. */
+        const val MAP = "0B"
         private val WIFI_GONE get() = tr("WiFi adaptera je nestao. Proveri kontakt i poveži se ponovo.")
         fun now() = System.nanoTime() / 1_000_000
 

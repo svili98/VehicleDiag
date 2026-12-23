@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.stilodiag.*
 import app.stilodiag.R
 import app.stilodiag.obd.Dtc
+import app.stilodiag.obd.Signal
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -705,6 +707,10 @@ private fun LiveScreen(c: Controller, st: AppState, short: Boolean) {
         }
         return
     }
+    st.wiggle?.let {
+        WiggleScreen(c, st, it, live)
+        return
+    }
     val header: @Composable () -> Unit = {
         LiveHeader(c, st, chart, canStart = st.conn == ConnState.On && st.busy == null && chosen.isNotEmpty(), chosen.size, frozen != null, { picking = true }) { cursor = null }
     }
@@ -757,6 +763,52 @@ private fun LiveScreen(c: Controller, st: AppState, short: Boolean) {
     )
 }
 
+/** Readable from a distance: the phone lies next to the engine while both hands are on the wires. */
+@Composable
+private fun WiggleScreen(c: Controller, st: AppState, w: Wiggle, chart: ChartData) = Page {
+    var now by remember { mutableLongStateOf(Controller.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = Controller.now()
+            delay(300)
+        }
+    }
+    // Silence must not look like a good signal.
+    val silent = st.conn != ConnState.On || now - w.at > 1500
+    val bad = !silent && w.signal != Signal.Ok
+    Title(tr("Test konektora MAP"))
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = if (bad) CardDefaults.cardColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError) else CardDefaults.cardColors(),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(if (w.at == 0L) "—" else st.pressure.full(w.value, "kPa"), style = MaterialTheme.typography.displayMedium, textAlign = TextAlign.Center)
+            Text(
+                when {
+                    silent -> tr("Čekam očitavanje, ne pomeraj kablove")
+                    w.signal == Signal.Lost -> tr("SIGNAL NESTAO")
+                    w.signal == Signal.Jump -> tr("SIGNAL SKOČIO")
+                    else -> tr("Signal je miran")
+                },
+                Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center,
+            )
+        }
+    }
+    if (w.at != 0L) {
+        Field(tr("Prekida signala"), w.faults.toString())
+        Field(tr("Najmanje / najviše"), "${st.pressure.full(w.min, "kPa")} / ${st.pressure.full(w.max, "kPa")}")
+        Field(tr("Brzina čitanja"), tr("%.1f očitavanja/s").format(st.rate))
+    }
+    Button(onClick = c::stopMonitoring, modifier = Modifier.fillMaxWidth()) { Text(tr("Završi test")) }
+    st.sensors.firstOrNull { it.key == Controller.MAP }?.let {
+        SensorChart(it, chart.series[it.key] ?: emptyList(), null, chart.marks, chart.now, null, false, st.pressure) {}
+    }
+    Muted(tr("Prvo probaj sa ugašenim motorom i uključenim kontaktom. Pojačaj zvuk medija, pa polako pomeraj konektor senzora pritiska i kablove do njega. Telefon pišti kad signal nestane ili naglo skoči."))
+    Muted(tr("Ako probaš i sa upaljenim motorom: ručna kočnica, menjač u leru, ruke i odeća dalje od kaiša, ventilatora i vrelih delova. Ne dodaji gas, jer se i tada pritisak menja."))
+    Muted(tr("Ne vadi konektor dok je kontakt uključen. Vrlo kratak prekid između dva očitavanja može da se propusti, pa svako mesto pomeraj nekoliko puta."))
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LiveHeader(
@@ -793,6 +845,14 @@ private fun LiveHeader(
                 ) { Text(tr("Samo prati")) }
             }
             AssistChip(onClick = onPick, label = { Text(tr("Parametri (%s)", chosen)) })
+            if (!st.monitoring && st.sensors.any { it.key == Controller.MAP }) AssistChip(
+                onClick = {
+                    onRestart()
+                    c.startWiggle()
+                },
+                enabled = st.conn == ConnState.On && st.busy == null,
+                label = { Text(tr("Test konektora MAP")) },
+            )
             if (st.monitoring) {
                 FilterChip(
                     selected = paused,

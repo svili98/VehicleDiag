@@ -443,4 +443,22 @@ val english: Map<String, String> = mapOf(
     "Napon sistema: nizak" to "System voltage: low",
     "Napon sistema: visok" to "System voltage: high",
     "Snimanje u toku" to "Recording now",
+    "Praćenje, poslednjih %s s: %s očitavanja, %s bez vrednosti, %s zastoja, najduža pauza %s s" to
+        "Following, last %s s: %s readings, %s without a value, %s stalls, longest pause %s s",
+    "Test konektora MAP" to "MAP connector test",
+    "Test konektora: signal %s kPa" to "Connector test: signal %s kPa",
+    "Čekam očitavanje, ne pomeraj kablove" to "Waiting for a reading, leave the wires alone",
+    "SIGNAL NESTAO" to "SIGNAL LOST",
+    "SIGNAL SKOČIO" to "SIGNAL JUMPED",
+    "Signal je miran" to "The signal is steady",
+    "Prekida signala" to "Signal breaks",
+    "Najmanje / najviše" to "Lowest / highest",
+    "Brzina čitanja" to "Reading speed",
+    "Završi test" to "End the test",
+    "Prvo probaj sa ugašenim motorom i uključenim kontaktom. Pojačaj zvuk medija, pa polako pomeraj konektor senzora pritiska i kablove do njega. Telefon pišti kad signal nestane ili naglo skoči." to
+        "Try first with the engine off and the ignition on. Turn the media volume up, then slowly move the connector of the pressure sensor and its wires. The phone beeps when the signal is lost or jumps.",
+    "Ako probaš i sa upaljenim motorom: ručna kočnica, menjač u leru, ruke i odeća dalje od kaiša, ventilatora i vrelih delova. Ne dodaji gas, jer se i tada pritisak menja." to
+        "If you also try with the engine running: handbrake on, gearbox in neutral, hands and clothes away from belts, fan and hot parts. Leave the accelerator alone, as it changes the pressure too.",
+    "Ne vadi konektor dok je kontakt uključen. Vrlo kratak prekid između dva očitavanja može da se propusti, pa svako mesto pomeraj nekoliko puta." to
+        "Do not unplug the connector with the ignition on. A very short break between two readings can be missed, so move each place several times.",
 )

@@ -342,6 +342,40 @@ class ObdTest {
         }
     }
 
+    @Test fun wiggleTestTellsBreaksFromSlowChanges() {
+        val w = WiggleTest()
+        for (v in listOf(97, 96, 97, 97, 98, 97)) assertEquals(Signal.Ok, w.sample(v.toDouble()))
+        assertEquals(Signal.Lost, w.sample(0.0))
+        assertEquals(Signal.Lost, w.sample(0.0))
+        assertEquals(Signal.Ok, w.sample(97.0))
+        assertEquals(Signal.Jump, w.sample(60.0))
+        assertEquals(Signal.Lost, w.sample(255.0))
+        assertEquals(Signal.Ok, w.sample(97.0))
+        assertEquals(2, w.faults)
+        assertEquals(0.0, w.min, 0.0)
+        assertEquals(255.0, w.max, 0.0)
+        // A new level that stays becomes the usual one; a lost signal never does.
+        repeat(14) { assertEquals(Signal.Jump, w.sample(110.0)) }
+        assertEquals(Signal.Ok, w.sample(110.0))
+        assertEquals(3, w.faults)
+        repeat(50) { assertEquals(Signal.Lost, w.sample(0.0)) }
+        assertEquals(4, w.faults)
+        // Broken from the very start, before anything usual is known.
+        assertEquals(Signal.Lost, WiggleTest().sample(0.0))
+    }
+
+    @Test fun diaryLineShowsSilenceToo() {
+        val s = LinkStats(1_000)
+        for (t in 2_000L..60_000L step 1_000) s.good(t)
+        s.missed()
+        s.stalled()
+        assertEquals("Praćenje, poslednjih 60 s: 59 očitavanja, 1 bez vrednosti, 1 zastoja, najduža pauza 1.0 s", s.line(61_000))
+        assertEquals("Praćenje, poslednjih 900 s: 0 očitavanja, 0 bez vrednosti, 0 zastoja, najduža pauza 900.0 s", s.line(961_000))
+        // The pause that began earlier is measured whole once a value comes.
+        s.good(962_000)
+        assertEquals("Praćenje, poslednjih 60 s: 1 očitavanja, 0 bez vrednosti, 0 zastoja, najduža pauza 902.0 s", s.line(1_021_000))
+    }
+
     @Test fun clearingIsNeverSentTwice() = runBlocking {
         val link = Stalling(DemoLink(replyMs = 1, engineRunning = { false })) { it == "04" }
         val s = ObdSession.open(Elm(link))
