@@ -72,6 +72,9 @@ class ObdSession private constructor(
 
     val quickReplies get() = suffix.isNotEmpty()
 
+    /** The adapter's own supply voltage. The car is not asked anything, so this is quick even while cranking. */
+    suspend fun readVolts(): Reading = elm.send("ATRV", 600).let { Reading(if (it.timedOut) null else parseVolts(it.oneLine), it.explain()) }
+
     suspend fun read(s: Sensor): Reading = read(s.pid, listOf(s)).single().second
 
     /** All [wanted] sensors must belong to [pid]; they are read with one request. */

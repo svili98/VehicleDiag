@@ -22,6 +22,8 @@ class DemoLink(
     private val refusedWhileRunning: Set<String> = emptySet(),
     /** Somebody moves the connector of the pressure sensor: the signal is gone for 1 s of every 8. */
     private val wiggled: () -> Boolean = { false },
+    /** Ms since the starting test began, -1 without it: the starter turns from the 6th second. */
+    private val starting: () -> Long = { -1 },
     /** Test hook: extra delay in ms for a command, -1 = never answer, -2 = drop the link. */
     private val glitch: (String) -> Long = { 0 },
 ) : Link {
@@ -102,7 +104,16 @@ class DemoLink(
             when (c) {
                 "ATZ" -> return "\r\rELM327 v1.5".also { echo = true }
                 "ATI" -> return "ELM327 v1.5 (DEMO)"
-                "ATRV" -> return "%.1fV".format(java.util.Locale.ROOT, 13.9 + 0.3 * sin(now() / 4000.0))
+                "ATRV" -> return "%.1fV".format(
+                    java.util.Locale.ROOT,
+                    when (starting()) {
+                        in 0..5999 -> 12.4
+                        in 6000..6199 -> 8.9
+                        in 6200..7499 -> 9.7 + 0.2 * sin(now() / 40.0)
+                        in 7500..8999 -> 12.5
+                        else -> 13.9 + 0.3 * sin(now() / 4000.0)
+                    },
+                )
                 "ATE0" -> echo = false
                 "ATH1" -> headers = true
                 "ATH0" -> headers = false

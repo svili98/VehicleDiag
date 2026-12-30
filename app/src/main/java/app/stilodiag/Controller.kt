@@ -45,6 +45,12 @@ data class Wiggle(
     val faults: Int = 0, val at: Long = 0,
 )
 
+/** The starting test as shown; [at] as in [Wiggle]. */
+data class Starting(
+    val phase: CrankTest.Phase = CrankTest.Phase.Waiting, val volts: Double = 0.0, val lowest: Double? = null,
+    val findings: List<Finding> = emptyList(), val runningAlready: Boolean = false, val at: Long = 0,
+)
+
 data class AppState(
     val conn: ConnState = ConnState.Off,
     val demo: Boolean = false,
@@ -77,6 +83,8 @@ data class AppState(
     val monitoring: Boolean = false,
     /** Only the intake pressure is followed, for moving its connector; null when not testing. */
     val wiggle: Wiggle? = null,
+    /** Only the adapter voltage is followed, to see it drop while starting; null when not testing. */
+    val starting: Starting? = null,
     val recording: File? = null,
     /** [Controller.now] at the start of recording. */
     val recordingSince: Long = 0,
@@ -291,7 +299,7 @@ class Controller(private val context: Context, private val log: AppLog) {
     /** [prompt]: the user pressed Connect. Otherwise this is a reconnect, which must not pester. */
     private suspend fun open(demo: Boolean, prompt: Boolean, relearn: Boolean = false) {
         closeLink()
-        val l = if (demo) DemoLink(engineRunning = { _state.value.monitoring }, wiggled = { _state.value.wiggle != null }, refusedWhileRunning = setOf("04", "04@10")) else openAdapter(prompt)
+        val l = if (demo) DemoLink(engineRunning = { _state.value.monitoring }, wiggled = { _state.value.wiggle != null }, starting = { if (crank == null) -1 else now() - crankSince }, refusedWhileRunning = setOf("04", "04@10")) else openAdapter(prompt)
         link = l
         currentCoroutineContext().ensureActive()
         net?.onLost = {
@@ -495,7 +503,7 @@ class Controller(private val context: Context, private val log: AppLog) {
     private suspend fun disconnectNow() {
         asksLeft = 0
         stopRecording()
-        endWiggle()
+        endTests()
         monitorJob?.cancel()
         connectJob?.cancel()
         closeLink() // unblocks a pending read
@@ -713,6 +721,52 @@ class Controller(private val context: Context, private val log: AppLog) {
         log.line("Test konektora: kraj, " + if (w.max < w.min) "nijedno očitavanje" else "od ${w.min.toInt()} do ${w.max.toInt()} kPa, prekida: ${w.faults}")
     }
 
+    /** Follows the adapter voltage alone, some 20 times a second, while the user starts the engine. */
+    fun startCrankTest() {
+        val st = _state.value
+        if (session == null || st.monitoring || st.busy != null || st.sensors.none { it.key == VOLTS }) return
+        resetHistory()
+        crankSince = now()
+        crank = CrankTest()
+        _state.update { it.copy(monitoring = true, starting = Starting()) }
+        log.line("Test paljenja: početak")
+        launchMonitor()
+    }
+
+    @Volatile private var crank: CrankTest? = null
+    @Volatile private var crankSince = 0L
+
+    private suspend fun followVoltage(s: ObdSession) {
+        val volts = s.sensors.first { it.key == VOLTS }
+        while (true) {
+            val r = s.readVolts()
+            if (r.value != null) onSample(volts, r.value, r.raw) else stats?.missed()
+            delay(20)
+        }
+    }
+
+    private fun onVolts(v: Double, t: Long) {
+        val c = crank ?: return
+        val before = c.phase
+        c.sample(t, v)
+        if (c.phase != before) log.line("Test paljenja: ${c.phase}, $v V")
+        val view = Starting(c.phase, v, c.worst?.low, c.findings(), c.runningAlready, t)
+        _state.update { if (it.starting == null) it else it.copy(starting = view) }
+    }
+
+    private fun endCrankTest() {
+        val c = crank ?: return
+        crank = null
+        _state.update { it.copy(starting = null) }
+        log.line("Test paljenja: kraj, paljenja: ${c.starts}. " + c.findings().joinToString(" ") { it.text })
+        if (c.starts > 0) log.line("Test paljenja, poslednje (ms:V): ${c.curve()}")
+    }
+
+    private fun endTests() {
+        endWiggle()
+        endCrankTest()
+    }
+
     @Volatile private var stats: LinkStats? = null
 
     /** Once a minute, on a clock that runs in sleep too: a late line shows that the phone slept. */
@@ -739,6 +793,7 @@ class Controller(private val context: Context, private val log: AppLog) {
             while (isActive) {
                 try {
                     val s = session ?: throw IOException(tr("Nema veze."))
+                    if (crank != null) followVoltage(s)
                     Monitor(
                         s,
                         sensors = {
@@ -789,7 +844,7 @@ class Controller(private val context: Context, private val log: AppLog) {
                 if (writer == null && ++tries >= 4) {
                     closeLink()
                     releaseNet()
-                    endWiggle()
+                    endTests()
                     _state.update {
                         it.copy(
                             conn = ConnState.Off, failed = true, monitoring = false, rate = 0.0, viaApp = false, canRetryNetwork = false,
@@ -810,7 +865,7 @@ class Controller(private val context: Context, private val log: AppLog) {
         }
         stopRecording()
         monitorJob?.cancel()
-        endWiggle()
+        endTests()
         _frozen.value = null
         _state.update { it.copy(monitoring = false, rate = 0.0) }
     }
@@ -820,6 +875,7 @@ class Controller(private val context: Context, private val log: AppLog) {
         stats?.good(SystemClock.elapsedRealtime())
         val t = now()
         if (s.key == MAP) onWiggle(v, t)
+        if (s.key == VOLTS) onVolts(v, t)
         synchronized(history) {
             val q = history.getOrPut(s.key) { ArrayDeque() }
             q.addLast(Point(t, v))
@@ -968,6 +1024,8 @@ class Controller(private val context: Context, private val log: AppLog) {
         const val WINDOW_MS = 60_000L
         /** Key of the intake pressure sensor. */
         const val MAP = "0B"
+        /** Key of the adapter voltage. */
+        const val VOLTS = "ATRV"
         private val WIFI_GONE get() = tr("WiFi adaptera je nestao. Proveri kontakt i poveži se ponovo.")
         fun now() = System.nanoTime() / 1_000_000
 

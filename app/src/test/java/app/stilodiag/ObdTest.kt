@@ -364,6 +364,66 @@ class ObdTest {
         assertEquals(Signal.Lost, WiggleTest().sample(0.0))
     }
 
+    private class Volts(val test: CrankTest = CrankTest()) {
+        var t = 1_000L
+        fun hold(v: Double, ms: Int) = apply { repeat(ms / 50) { test.sample(t, v); t += 50 } }
+    }
+
+    private fun CrankTest.grades() = findings().map { it.grade }
+
+    @Test fun crankTestJudgesAGoodStart() {
+        val v = Volts().hold(12.5, 3000)
+        assertEquals(CrankTest.Phase.Waiting, v.test.phase)
+        v.hold(8.7, 250) // the starter is still standing: normal, does not count
+        assertEquals(CrankTest.Phase.Cranking, v.test.phase)
+        repeat(5) { v.hold(10.4, 150).hold(11.9, 50) }
+        v.hold(12.6, 1000).hold(14.1, 2000)
+        assertEquals(CrankTest.Phase.Running, v.test.phase)
+        assertEquals(1, v.test.starts)
+        assertEquals(12.5, v.test.rest!!, 0.0)
+        assertEquals(10.4, v.test.worst!!.low, 0.0)
+        assertEquals(listOf(Grade.Good, Grade.Good, Grade.Good), v.test.grades())
+        assertEquals(14.1, v.test.charging!!, 0.0)
+        assertTrue(v.test.worst!!.ms in 1000..1400)
+        assertTrue(v.test.curve(), v.test.curve().contains(":8.7"))
+    }
+
+    @Test fun crankTestFindsAWeakBattery() {
+        val v = Volts().hold(12.0, 3000).hold(8.4, 1500).hold(12.2, 800).hold(13.9, 2000)
+        assertEquals(8.4, v.test.worst!!.low, 0.0)
+        assertEquals(listOf(Grade.Watch, Grade.Bad, Grade.Good), v.test.grades())
+        // Did not start at first; the deeper of the two counts.
+        val twice = Volts().hold(12.4, 3000).hold(10.2, 1000).hold(12.2, 3000).hold(9.4, 1000).hold(14.0, 2000)
+        assertEquals(2, twice.test.starts)
+        assertEquals(9.4, twice.test.worst!!.low, 0.0)
+        // The first dip of a later, better start does not replace a worse one.
+        val better = Volts().hold(12.4, 3000).hold(9.4, 1000).hold(12.2, 3000).hold(8.0, 200).hold(10.5, 1000).hold(14.0, 2000)
+        assertEquals(9.4, better.test.worst!!.low, 0.0)
+    }
+
+    @Test fun crankTestIsNotFooledByOtherDrops() {
+        // Engine running at first, then turned off: no start.
+        val v = Volts().hold(13.9, 2000)
+        assertTrue(v.test.runningAlready)
+        v.hold(12.6, 5000)
+        assertEquals(0, v.test.starts)
+        assertEquals(CrankTest.Phase.Waiting, v.test.phase)
+        assertEquals(12.6, v.test.rest!!, 0.0)
+        // One stray reading is not a start either.
+        v.hold(3.5, 50).hold(12.6, 500)
+        assertEquals(0, v.test.starts)
+        // The adapter was silent through the whole start: said so, not "fine".
+        v.t += 3000
+        v.hold(14.0, 4000)
+        assertTrue(v.test.missed)
+        assertEquals(listOf(Grade.Good, Grade.Watch, Grade.Good), v.test.grades())
+        // Silent for a part of it.
+        val part = Volts().hold(12.5, 2000).hold(10.5, 300)
+        part.t += 2000
+        part.hold(10.8, 200).hold(14.0, 2500)
+        assertTrue(part.test.worst!!.gap)
+    }
+
     @Test fun diaryLineShowsSilenceToo() {
         val s = LinkStats(1_000)
         for (t in 2_000L..60_000L step 1_000) s.good(t)

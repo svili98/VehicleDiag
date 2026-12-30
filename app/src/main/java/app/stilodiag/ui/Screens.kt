@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -57,6 +58,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.stilodiag.*
 import app.stilodiag.R
 import app.stilodiag.obd.Dtc
+import app.stilodiag.obd.CrankTest
+import app.stilodiag.obd.Grade
 import app.stilodiag.obd.Signal
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -711,6 +714,10 @@ private fun LiveScreen(c: Controller, st: AppState, short: Boolean) {
         WiggleScreen(c, st, it, live)
         return
     }
+    st.starting?.let {
+        StartingScreen(c, st, it, live)
+        return
+    }
     val header: @Composable () -> Unit = {
         LiveHeader(c, st, chart, canStart = st.conn == ConnState.On && st.busy == null && chosen.isNotEmpty(), chosen.size, frozen != null, { picking = true }) { cursor = null }
     }
@@ -761,6 +768,55 @@ private fun LiveScreen(c: Controller, st: AppState, short: Boolean) {
         },
         confirmButton = { TextButton(onClick = { picking = false }) { Text(tr("Gotovo")) } },
     )
+}
+
+@Composable
+private fun StartingScreen(c: Controller, st: AppState, w: Starting, chart: ChartData) = Page {
+    var now by remember { mutableLongStateOf(Controller.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = Controller.now()
+            delay(300)
+        }
+    }
+    val silent = st.conn != ConnState.On || now - w.at > 1500
+    Title(tr("Test paljenja"))
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(if (w.at == 0L) "—" else "%.1f V".format(w.volts), style = MaterialTheme.typography.displayMedium)
+            Text(
+                when {
+                    silent -> tr("Čekam napon, ne pali još")
+                    w.runningAlready -> tr("Motor izgleda već radi. Ugasi ga i uključi kontakt.")
+                    w.phase == CrankTest.Phase.Waiting && w.findings.isEmpty() -> tr("Merim napon, ne pali još")
+                    w.phase == CrankTest.Phase.Waiting -> tr("Sad upali motor")
+                    w.phase == CrankTest.Phase.Cranking -> tr("Vergla…")
+                    w.phase == CrankTest.Phase.Stopped -> tr("Čekam da krene punjenje")
+                    else -> tr("Motor radi")
+                },
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center,
+            )
+        }
+    }
+    w.lowest?.let { Field(tr("Najniži napon pri verglanju"), "%.1f V".format(it)) }
+    w.findings.forEach {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val color = when (it.grade) {
+                Grade.Good -> MaterialTheme.colorScheme.primary
+                Grade.Watch -> MaterialTheme.colorScheme.tertiary
+                Grade.Bad -> MaterialTheme.colorScheme.error
+            }
+            Icon(if (it.grade == Grade.Good) Icons.Default.Check else Icons.Default.Warning, null, tint = color)
+            Text(it.text, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+    Button(onClick = c::stopMonitoring, modifier = Modifier.fillMaxWidth()) { Text(tr("Završi test")) }
+    st.sensors.firstOrNull { it.key == Controller.VOLTS }?.let {
+        SensorChart(it, chart.series[it.key] ?: emptyList(), null, chart.marks, chart.now, null, false, st.pressure) {}
+    }
+    Muted(tr("Najbolje ujutru, posle noći stajanja. Ručna kočnica, menjač u leru, uključen kontakt, svetla i ventilacija ugašeni. Sačekaj da se ugasi lampica grejača i da piše „Sad upali motor“, pa pali normalno i ostavi motor da radi bar 15 s."))
+    Muted(tr("Napon se meri na OBD utičnici i samo je orijentir: adapter može da greši nekoliko desetina volta, a pada i na kablovima. Ako je rezultat loš, proveri multimetrom na samom akumulatoru ili testerom u servisu."))
 }
 
 /** Readable from a distance: the phone lies next to the engine while both hands are on the wires. */
@@ -852,6 +908,14 @@ private fun LiveHeader(
                 },
                 enabled = st.conn == ConnState.On && st.busy == null,
                 label = { Text(tr("Test konektora MAP")) },
+            )
+            if (!st.monitoring && st.sensors.any { it.key == Controller.VOLTS }) AssistChip(
+                onClick = {
+                    onRestart()
+                    c.startCrankTest()
+                },
+                enabled = st.conn == ConnState.On && st.busy == null,
+                label = { Text(tr("Test paljenja (akumulator)")) },
             )
             if (st.monitoring) {
                 FilterChip(
